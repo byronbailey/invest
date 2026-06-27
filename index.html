@@ -1,0 +1,1471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LifeFinance - Your Financial Life Simulator</title>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0a0e1a;
+      color: #e8eaf6;
+      font-family: 'Sora', sans-serif;
+      line-height: 1.6;
+    }
+    #root {
+      min-height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useCallback } = React;
+
+    // ============================================================
+    // AUSTRALIAN TAX RATES & CONSTANTS (2024-25)
+    // ============================================================
+    const TAX_BRACKETS = [
+      { min: 0, max: 18200, rate: 0, base: 0 },
+      { min: 18201, max: 45000, rate: 0.19, base: 0 },
+      { min: 45001, max: 120000, rate: 0.325, base: 5092 },
+      { min: 120001, max: 180000, rate: 0.37, base: 29467 },
+      { min: 180001, max: Infinity, rate: 0.45, base: 51667 },
+    ];
+
+    const MEDICARE_LEVY = 0.02;
+    const SUPER_RATE = 0.115;
+    const LOW_INCOME_OFFSET_MAX = 700;
+    const LOW_INCOME_OFFSET_CUTOFF = 37500;
+    const LOW_INCOME_OFFSET_TAPER = 66667;
+
+    function calcAnnualTax(income) {
+      if (income <= 18200) return 0;
+      const bracket = TAX_BRACKETS.find((b) => income >= b.min && income <= b.max);
+      if (!bracket) return 0;
+      let tax = bracket.base + (income - bracket.min) * bracket.rate;
+      let lito = 0;
+      if (income <= LOW_INCOME_OFFSET_CUTOFF) lito = LOW_INCOME_OFFSET_MAX;
+      else if (income <= LOW_INCOME_OFFSET_TAPER)
+        lito = Math.max(0, LOW_INCOME_OFFSET_MAX - ((income - LOW_INCOME_OFFSET_CUTOFF) * 0.05));
+      tax = Math.max(0, tax - lito);
+      let medicare = income >= 26000 ? income * MEDICARE_LEVY : 0;
+      return tax + medicare;
+    }
+
+    const INITIAL_CASH_RATE = 4.35;
+
+    const STOCK_LIST = [
+      { code: "CBA", name: "Commonwealth Bank", price: 128, sector: "Banking", volatility: 0.03 },
+      { code: "BHP", name: "BHP Group", price: 44, sector: "Mining", volatility: 0.05 },
+      { code: "CSL", name: "CSL Limited", price: 298, sector: "Healthcare", volatility: 0.04 },
+      { code: "NAB", name: "National Australia Bank", price: 37, sector: "Banking", volatility: 0.03 },
+      { code: "ANZ", name: "ANZ Banking Group", price: 29, sector: "Banking", volatility: 0.03 },
+      { code: "WES", name: "Wesfarmers", price: 73, sector: "Retail", volatility: 0.04 },
+      { code: "WOW", name: "Woolworths Group", price: 34, sector: "Retail", volatility: 0.025 },
+      { code: "MQG", name: "Macquarie Group", price: 213, sector: "Finance", volatility: 0.05 },
+      { code: "RIO", name: "Rio Tinto", price: 119, sector: "Mining", volatility: 0.05 },
+      { code: "TLS", name: "Telstra", price: 3.8, sector: "Telecom", volatility: 0.02 },
+    ];
+
+    const NEWS_EVENTS = [
+      { type: "rate_cut", headline: "RBA Cuts Cash Rate by 0.25%", detail: "The Reserve Bank has cut the cash rate to ease mortgage pressure. Variable mortgage rates will decrease.", change: -0.25 },
+      { type: "rate_hike", headline: "RBA Hikes Cash Rate by 0.25%", detail: "Inflation concerns prompt the RBA to raise rates. Variable mortgages become more expensive.", change: 0.25 },
+      { type: "rate_hike", headline: "RBA Raises Rates Again — 0.5% Jump", detail: "A surprise double hike to combat soaring inflation. Variable mortgage holders feel the squeeze.", change: 0.5 },
+      { type: "stock_tip", headline: "Mining Boom: BHP & RIO Rally", detail: "Iron ore prices surge on Chinese demand. Mining stocks expected to outperform.", stocks: ["BHP", "RIO"] },
+      { type: "stock_tip", headline: "Banking Sector Strong Quarter", detail: "Major banks report record profits. CBA, NAB, ANZ all post strong results.", stocks: ["CBA", "NAB", "ANZ"] },
+      { type: "stock_warning", headline: "Tech Selloff Hits Retail Stocks", detail: "Consumer confidence drops. Retail stocks under pressure.", stocks: ["WES", "WOW"] },
+      { type: "mortgage_deal", headline: "Competitive Mortgage Rates Available", detail: "Several lenders now offering sub-6% fixed rates for 2-year terms. Consider refinancing!", rate: 5.89 },
+      { type: "general", headline: "Property Prices Rise 3% Nationally", detail: "Strong demand keeps property prices elevated. Good time to review your equity position." },
+      { type: "general", headline: "Superannuation Guarantee to Rise Next Year", detail: "Compulsory super contributions will increase, boosting long-term retirement savings." },
+    ];
+
+    const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+
+    function fmtMoney(n) {
+      if (n === undefined || n === null) return "$0";
+      const abs = Math.abs(n);
+      if (abs >= 1000000) return `$${(n/1000000).toFixed(2)}M`;
+      if (abs >= 1000) return `$${(n/1000).toFixed(1)}k`;
+      return `$${n.toFixed(2)}`;
+    }
+
+    function fmtFullMoney(n) {
+      if (!n && n !== 0) return "$0.00";
+      return new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" }).format(n);
+    }
+
+    function calcMortgagePayment(principal, annualRate, years, type) {
+      if (type === "interest_only") {
+        return (principal * (annualRate / 100)) / 12;
+      }
+      const r = annualRate / 100 / 12;
+      const n = years * 12;
+      if (r === 0) return principal / n;
+      return (principal * r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1);
+    }
+
+    // ============================================================
+    // SETUP SCREEN
+    // ============================================================
+    function SetupScreen({ onStart }) {
+      const [age, setAge] = useState(18);
+      const [salary, setSalary] = useState(55000);
+      const [salaryPeriod, setSalaryPeriod] = useState("annual");
+      const [name, setName] = useState("");
+
+      const annualSalary = salaryPeriod === "annual" ? salary
+        : salaryPeriod === "monthly" ? salary * 12
+        : salary * 52;
+
+      return (
+        <div className="setup-screen">
+          <div className="setup-card">
+            <div className="setup-logo">
+              <span className="logo-icon">💰</span>
+              <h1>LifeFinance</h1>
+              <p>Your complete financial life simulator</p>
+            </div>
+
+            <div className="setup-fields">
+              <div className="field-group">
+                <label>What's your name?</label>
+                <input
+                  type="text"
+                  placeholder="Enter your name..."
+                  value={name}
+                  onChange={e => setName(e.target.value)}
+                  className="setup-input"
+                />
+              </div>
+
+              <div className="field-group">
+                <label>Starting Age</label>
+                <div className="age-slider-wrap">
+                  <input type="range" min={16} max={25} value={age}
+                    onChange={e => setAge(Number(e.target.value))}
+                    className="age-slider" />
+                  <span className="age-display">{age} years old</span>
+                </div>
+              </div>
+
+              <div className="field-group">
+                <label>First Salary</label>
+                <div className="salary-input-row">
+                  <span className="dollar-sign">$</span>
+                  <input type="number" value={salary}
+                    onChange={e => setSalary(Number(e.target.value))}
+                    className="setup-input salary-input" />
+                  <select value={salaryPeriod}
+                    onChange={e => setSalaryPeriod(e.target.value)}
+                    className="period-select">
+                    <option value="annual">Per Year</option>
+                    <option value="monthly">Per Month</option>
+                    <option value="weekly">Per Week</option>
+                  </select>
+                </div>
+                <div className="salary-preview">
+                  = {fmtFullMoney(annualSalary)} per year &nbsp;|&nbsp;
+                  {fmtFullMoney(annualSalary / 12)} per month (gross)
+                </div>
+              </div>
+
+              <div className="tax-preview-box">
+                <h3>📊 Tax Preview (Australian 2024-25)</h3>
+                <div className="tax-rows">
+                  <div className="tax-row"><span>Gross Annual</span><span>{fmtFullMoney(annualSalary)}</span></div>
+                  <div className="tax-row red"><span>Income Tax + Medicare</span><span>-{fmtFullMoney(calcAnnualTax(annualSalary))}</span></div>
+                  <div className="tax-row green"><span>Net Annual (Take-Home)</span><span>{fmtFullMoney(annualSalary - calcAnnualTax(annualSalary))}</span></div>
+                  <div className="tax-row blue"><span>Monthly Take-Home</span><span>{fmtFullMoney((annualSalary - calcAnnualTax(annualSalary)) / 12)}</span></div>
+                  <div className="tax-row gold"><span>Super (11.5% extra)</span><span>+{fmtFullMoney(annualSalary * SUPER_RATE / 12)} /mo</span></div>
+                </div>
+              </div>
+            </div>
+
+            <button
+              className="start-btn"
+              onClick={() => onStart({ age, annualSalary, name: name || "You" })}
+              disabled={!annualSalary || annualSalary < 1000}
+            >
+              🚀 Start Your Financial Journey
+            </button>
+
+            {localStorage.getItem("lifefinance_autosave") && (
+              <button
+                className="load-btn"
+                onClick={() => {
+                  try {
+                    const data = JSON.parse(localStorage.getItem("lifefinance_autosave"));
+                    onStart(data.profile, data);
+                  } catch (e) {
+                    alert("Failed to load auto-save");
+                  }
+                }}
+              >
+                📂 Continue Last Game
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // ============================================================
+    // MAIN APP
+    // ============================================================
+    function LifeFinanceApp() {
+      const [screen, setScreen] = useState("setup");
+      const [profile, setProfile] = useState(null);
+
+      const [month, setMonth] = useState(0);
+      const [currentAccount, setCurrentAccount] = useState(0);
+      const [savingsAccount, setSavingsAccount] = useState(0);
+      const [investmentAccount, setInvestmentAccount] = useState(0);
+      const [superAccount, setSuperAccount] = useState(0);
+      const [cashRate, setCashRate] = useState(INITIAL_CASH_RATE);
+      const [activeTab, setActiveTab] = useState("dashboard");
+
+      const [annualSalary, setAnnualSalary] = useState(55000);
+      const [additionalIncome, setAdditionalIncome] = useState([]);
+      const [newIncomeLabel, setNewIncomeLabel] = useState("");
+      const [newIncomeAmount, setNewIncomeAmount] = useState("");
+
+      const [expenses, setExpenses] = useState([
+        { id: 1, label: "Food & Groceries", amount: 400, category: "essential" },
+        { id: 2, label: "Transport", amount: 150, category: "transport" },
+        { id: 3, label: "Entertainment", amount: 200, category: "lifestyle" },
+        { id: 4, label: "Clothing", amount: 100, category: "lifestyle" },
+        { id: 5, label: "Phone & Internet", amount: 80, category: "essential" },
+      ]);
+      const [newExpenseLabel, setNewExpenseLabel] = useState("");
+      const [newExpenseAmount, setNewExpenseAmount] = useState("");
+
+      const [accommodation, setAccommodation] = useState("parents");
+      const [rentAmount, setRentAmount] = useState(1500);
+      const [mortgage, setMortgage] = useState(null);
+      const [showMortgageSetup, setShowMortgageSetup] = useState(false);
+      const [mortgageForm, setMortgageForm] = useState({
+        propertyValue: 600000, deposit: 120000, type: "principal_interest",
+        rateType: "variable", interestRate: 6.5, termYears: 30
+      });
+
+      const [loans, setLoans] = useState([]);
+      const [showLoanForm, setShowLoanForm] = useState(false);
+      const [loanForm, setLoanForm] = useState({ label: "Car Loan", amount: 20000, rate: 8.5, termYears: 5 });
+
+      const [stocks, setStocks] = useState(STOCK_LIST.map(s => ({ ...s, owned: 0, currentPrice: s.price })));
+      const [stockBuyQty, setStockBuyQty] = useState({});
+
+      const [news, setNews] = useState([]);
+      const [pendingTransfer, setPendingTransfer] = useState({ savings: "", investment: "" });
+      const [history, setHistory] = useState([]);
+
+      const [showSalaryChange, setShowSalaryChange] = useState(false);
+      const [newSalary, setNewSalary] = useState("");
+
+      const [showMonthEnd, setShowMonthEnd] = useState(false);
+      const [monthEndData, setMonthEndData] = useState(null);
+
+      const [showSaveMenu, setShowSaveMenu] = useState(false);
+      const [savedGames, setSavedGames] = useState([]);
+
+      // Auto-save
+      useEffect(() => {
+        if (screen === "main" && profile) {
+          const gameState = {
+            profile, month, currentAccount, savingsAccount, investmentAccount, superAccount,
+            cashRate, annualSalary, additionalIncome, expenses, accommodation, rentAmount,
+            mortgage, loans, stocks, news, history, savedAt: new Date().toISOString(),
+          };
+          localStorage.setItem("lifefinance_autosave", JSON.stringify(gameState));
+        }
+      }, [screen, profile, month, currentAccount, savingsAccount, investmentAccount, superAccount, cashRate, annualSalary, additionalIncome, expenses, accommodation, rentAmount, mortgage, loans, stocks, news, history]);
+
+      useEffect(() => {
+        const saved = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (key?.startsWith("lifefinance_save_")) {
+            try {
+              const data = JSON.parse(localStorage.getItem(key));
+              saved.push({ key, ...data });
+            } catch (e) {}
+          }
+        }
+        setSavedGames(saved);
+      }, []);
+
+      function saveGame(saveName) {
+        const gameState = {
+          profile, month, currentAccount, savingsAccount, investmentAccount, superAccount,
+          cashRate, annualSalary, additionalIncome, expenses, accommodation, rentAmount,
+          mortgage, loans, stocks, news, history, savedAt: new Date().toISOString(), saveName,
+        };
+        const saveKey = `lifefinance_save_${Date.now()}`;
+        localStorage.setItem(saveKey, JSON.stringify(gameState));
+        setSavedGames(prev => [...prev, { key: saveKey, ...gameState }]);
+        alert(`Game saved as "${saveName}"!`);
+        setShowSaveMenu(false);
+      }
+
+      function loadGame(saveKey) {
+        try {
+          const data = JSON.parse(localStorage.getItem(saveKey));
+          setProfile(data.profile);
+          setMonth(data.month);
+          setCurrentAccount(data.currentAccount);
+          setSavingsAccount(data.savingsAccount);
+          setInvestmentAccount(data.investmentAccount);
+          setSuperAccount(data.superAccount);
+          setCashRate(data.cashRate);
+          setAnnualSalary(data.annualSalary);
+          setAdditionalIncome(data.additionalIncome || []);
+          setExpenses(data.expenses);
+          setAccommodation(data.accommodation);
+          setRentAmount(data.rentAmount);
+          setMortgage(data.mortgage);
+          setLoans(data.loans || []);
+          setStocks(data.stocks);
+          setNews(data.news || []);
+          setHistory(data.history || []);
+          setScreen("main");
+          setShowSaveMenu(false);
+          alert(`Game loaded!`);
+        } catch (e) {
+          alert("Failed to load game.");
+        }
+      }
+
+      function deleteGame(saveKey) {
+        if (confirm("Delete this save?")) {
+          localStorage.removeItem(saveKey);
+          setSavedGames(prev => prev.filter(s => s.key !== saveKey));
+        }
+      }
+
+      function handleStart({ age, annualSalary, name }, savedData = null) {
+        if (savedData) {
+          setProfile(savedData.profile);
+          setMonth(savedData.month);
+          setCurrentAccount(savedData.currentAccount);
+          setSavingsAccount(savedData.savingsAccount);
+          setInvestmentAccount(savedData.investmentAccount);
+          setSuperAccount(savedData.superAccount);
+          setCashRate(savedData.cashRate);
+          setAnnualSalary(savedData.annualSalary);
+          setAdditionalIncome(savedData.additionalIncome || []);
+          setExpenses(savedData.expenses);
+          setAccommodation(savedData.accommodation);
+          setRentAmount(savedData.rentAmount);
+          setMortgage(savedData.mortgage);
+          setLoans(savedData.loans || []);
+          setStocks(savedData.stocks);
+          setNews(savedData.news || []);
+          setHistory(savedData.history || []);
+        } else {
+          setProfile({ age, startAge: age, name });
+          setAnnualSalary(annualSalary);
+          setNews([{
+            id: Date.now(), month: 0, type: "general",
+            headline: `Welcome to LifeFinance, ${name}!`,
+            detail: `You're starting your financial journey at age ${age} with a salary of ${fmtFullMoney(annualSalary)}/year. The current RBA cash rate is ${INITIAL_CASH_RATE}%. Good luck!`
+          }]);
+        }
+        setScreen("main");
+      }
+
+      const currentAge = profile ? profile.startAge + Math.floor(month / 12) : 18;
+      const currentMonthName = MONTHS[month % 12];
+      const currentYear = profile ? 2025 + Math.floor(month / 12) : 2025;
+
+      const monthlyGross = annualSalary / 12;
+      const monthlyTax = calcAnnualTax(annualSalary) / 12;
+      const monthlyNet = monthlyGross - monthlyTax;
+      const monthlySuper = monthlyGross * SUPER_RATE;
+
+      const totalAdditionalIncome = additionalIncome.reduce((s, i) => s + i.amount, 0);
+      const totalExpenses = expenses.reduce((s, e) => s + e.amount, 0);
+      const accommodationCost = accommodation === "parents" ? 0
+        : accommodation === "renting" ? rentAmount
+        : mortgage ? calcMortgagePayment(mortgage.principal, mortgage.currentRate, mortgage.termYears, mortgage.type) : 0;
+      const totalLoanPayments = loans.reduce((s, l) => s + l.monthlyPayment, 0);
+      const totalOutgoings = totalExpenses + accommodationCost + totalLoanPayments;
+      const monthlySurplus = monthlyNet + totalAdditionalIncome - totalOutgoings;
+
+      function advanceMonth() {
+        let newNewsItem = null;
+        if (Math.random() < 0.35) {
+          const event = NEWS_EVENTS[Math.floor(Math.random() * NEWS_EVENTS.length)];
+          newNewsItem = { ...event, id: Date.now(), month: month + 1 };
+
+          if (event.type === "rate_cut" || event.type === "rate_hike") {
+            const newRate = Math.max(0.1, cashRate + (event.change || 0));
+            setCashRate(newRate);
+            if (mortgage && mortgage.rateType === "variable") {
+              setMortgage(prev => ({ ...prev, currentRate: prev.currentRate + (event.change || 0) }));
+            }
+          }
+        }
+
+        setStocks(prev => prev.map(s => {
+          let delta = (Math.random() - 0.48) * s.volatility * s.currentPrice;
+          if (newNewsItem?.stocks?.includes(s.code)) {
+            delta += s.currentPrice * 0.04;
+          }
+          if (newNewsItem?.type === "stock_warning" && newNewsItem?.stocks?.includes(s.code)) {
+            delta -= s.currentPrice * 0.03;
+          }
+          return { ...s, currentPrice: Math.max(0.1, s.currentPrice + delta) };
+        }));
+
+        if (mortgage && mortgage.type === "principal_interest") {
+          const payment = calcMortgagePayment(mortgage.principal, mortgage.currentRate, mortgage.termYears, mortgage.type);
+          const interestPortion = mortgage.principal * (mortgage.currentRate / 100 / 12);
+          const principalPortion = payment - interestPortion;
+          setMortgage(prev => ({
+            ...prev,
+            principal: Math.max(0, prev.principal - principalPortion),
+            termYears: Math.max(0, prev.termYears - 1/12)
+          }));
+        }
+
+        setLoans(prev => prev.map(l => {
+          const interestPortion = l.remaining * (l.rate / 100 / 12);
+          const principalPortion = l.monthlyPayment - interestPortion;
+          return { ...l, remaining: Math.max(0, l.remaining - principalPortion) };
+        }).filter(l => l.remaining > 0.01));
+
+        const savingsRate = Math.max(0.5, cashRate - 0.5) / 100 / 12;
+        setSavingsAccount(prev => prev * (1 + savingsRate));
+
+        const net = monthlyNet + totalAdditionalIncome - totalOutgoings;
+        setCurrentAccount(prev => prev + net);
+
+        setSuperAccount(prev => prev + monthlySuper);
+
+        const newMonth = month + 1;
+        setMonth(newMonth);
+
+        setHistory(prev => [...prev, {
+          month: month, label: `${currentMonthName} ${currentYear}`,
+          currentAccount: currentAccount + net, savings: savingsAccount,
+          super: superAccount + monthlySuper, age: currentAge,
+        }]);
+
+        if (newNewsItem) {
+          setNews(prev => [newNewsItem, ...prev.slice(0, 19)]);
+        }
+
+        setMonthEndData({
+          income: monthlyNet, additionalIncome: totalAdditionalIncome,
+          expenses: totalOutgoings, surplus: net, superAdded: monthlySuper, news: newNewsItem,
+        });
+        setShowMonthEnd(true);
+        setPendingTransfer({ savings: "", investment: "" });
+      }
+
+      function doTransfer() {
+        const toSavings = Number(pendingTransfer.savings) || 0;
+        const toInvestment = Number(pendingTransfer.investment) || 0;
+        const total = toSavings + toInvestment;
+        if (total > currentAccount) return;
+        setCurrentAccount(prev => prev - total);
+        setSavingsAccount(prev => prev + toSavings);
+        setInvestmentAccount(prev => prev + toInvestment);
+        setShowMonthEnd(false);
+      }
+
+      function buyStock(code, qty) {
+        const s = stocks.find(st => st.code === code);
+        const cost = s.currentPrice * qty;
+        if (cost > investmentAccount) { alert("Not enough funds in investment account!"); return; }
+        setInvestmentAccount(prev => prev - cost);
+        setStocks(prev => prev.map(st => st.code === code ? { ...st, owned: st.owned + qty } : st));
+      }
+
+      function sellStock(code, qty) {
+        const s = stocks.find(st => st.code === code);
+        if (qty > s.owned) { alert("You don't own that many shares!"); return; }
+        const proceeds = s.currentPrice * qty;
+        setStocks(prev => prev.map(st => st.code === code ? { ...st, owned: st.owned - qty } : st));
+        setInvestmentAccount(prev => prev + proceeds);
+      }
+
+      function setupMortgage() {
+        const principal = mortgageForm.propertyValue - mortgageForm.deposit;
+        const payment = calcMortgagePayment(principal, mortgageForm.interestRate, mortgageForm.termYears, mortgageForm.type);
+        setMortgage({
+          ...mortgageForm,
+          principal,
+          originalPrincipal: principal,
+          currentRate: mortgageForm.interestRate,
+          monthlyPayment: payment,
+        });
+        setAccommodation("mortgage");
+        setShowMortgageSetup(false);
+      }
+
+      function addLoan() {
+        const r = loanForm.rate / 100 / 12;
+        const n = loanForm.termYears * 12;
+        const payment = loanForm.amount * r * Math.pow(1+r, n) / (Math.pow(1+r, n) - 1);
+        setLoans(prev => [...prev, {
+          id: Date.now(), label: loanForm.label, amount: loanForm.amount,
+          remaining: loanForm.amount, rate: loanForm.rate, termYears: loanForm.termYears,
+          monthlyPayment: payment,
+        }]);
+        setShowLoanForm(false);
+      }
+
+      const portfolioValue = stocks.reduce((s, st) => s + st.owned * st.currentPrice, 0);
+      const totalNetWorth = currentAccount + savingsAccount + investmentAccount + superAccount + (mortgage ? mortgage.propertyValue - mortgage.principal : 0);
+
+      if (screen === "setup") return <SetupScreen onStart={handleStart} />;
+
+      // MAIN UI
+      return (
+        <div className="app">
+          <header className="topbar">
+            <div className="topbar-left">
+              <span className="logo-small">💰 LifeFinance</span>
+              <div className="time-display">
+                <span className="month-chip">{currentMonthName} {currentYear}</span>
+                <span className="age-chip">Age {currentAge}</span>
+              </div>
+            </div>
+            <div className="topbar-accounts">
+              <div className="mini-account green">
+                <span className="ma-label">Current</span>
+                <span className="ma-val">{fmtMoney(currentAccount)}</span>
+              </div>
+              <div className="mini-account blue">
+                <span className="ma-label">Savings</span>
+                <span className="ma-val">{fmtMoney(savingsAccount)}</span>
+              </div>
+              <div className="mini-account purple">
+                <span className="ma-label">Invest</span>
+                <span className="ma-val">{fmtMoney(investmentAccount)}</span>
+              </div>
+              <div className="mini-account gold">
+                <span className="ma-label">Super</span>
+                <span className="ma-val">{fmtMoney(superAccount)}</span>
+              </div>
+            </div>
+            <button className="advance-btn" onClick={advanceMonth}>
+              ⏩ Next Month
+            </button>
+            <button className="save-btn" onClick={() => setShowSaveMenu(true)}>
+              💾 Save
+            </button>
+          </header>
+
+          <nav className="nav-tabs">
+            {[
+              { id: "dashboard", label: "📊 Dashboard" },
+              { id: "income", label: "💵 Income" },
+              { id: "expenses", label: "💸 Expenses" },
+              { id: "accommodation", label: "🏠 Home" },
+              { id: "loans", label: "🏦 Loans" },
+              { id: "stocks", label: "📈 Stocks" },
+              { id: "news", label: "📰 News" },
+            ].map(t => (
+              <button key={t.id}
+                className={`tab-btn ${activeTab === t.id ? "active" : ""}`}
+                onClick={() => setActiveTab(t.id)}>
+                {t.label}
+              </button>
+            ))}
+          </nav>
+
+          <main className="main-content">
+            {activeTab === "dashboard" && (
+              <div className="dashboard">
+                <div className="dashboard-hero">
+                  <h2>👋 Hey {profile?.name}! Here's your financial snapshot</h2>
+                  <div className="net-worth-display">
+                    <span className="nw-label">Total Net Worth</span>
+                    <span className="nw-value">{fmtFullMoney(totalNetWorth)}</span>
+                  </div>
+                </div>
+
+                <div className="accounts-grid">
+                  <div className="account-card green">
+                    <div className="ac-icon">🏦</div>
+                    <div className="ac-info">
+                      <span className="ac-name">Current Account</span>
+                      <span className="ac-amount">{fmtFullMoney(currentAccount)}</span>
+                      <span className="ac-sub">Day-to-day spending</span>
+                    </div>
+                  </div>
+                  <div className="account-card blue">
+                    <div className="ac-icon">🐷</div>
+                    <div className="ac-info">
+                      <span className="ac-name">Savings Account</span>
+                      <span className="ac-amount">{fmtFullMoney(savingsAccount)}</span>
+                      <span className="ac-sub">Earning ~{Math.max(0.5, cashRate-0.5).toFixed(2)}% interest</span>
+                    </div>
+                  </div>
+                  <div className="account-card purple">
+                    <div className="ac-icon">📊</div>
+                    <div className="ac-info">
+                      <span className="ac-name">Investment Account</span>
+                      <span className="ac-amount">{fmtFullMoney(investmentAccount)}</span>
+                      <span className="ac-sub">Stocks & managed funds</span>
+                    </div>
+                  </div>
+                  <div className="account-card gold">
+                    <div className="ac-icon">🦘</div>
+                    <div className="ac-info">
+                      <span className="ac-name">Superannuation</span>
+                      <span className="ac-amount">{fmtFullMoney(superAccount)}</span>
+                      <span className="ac-sub">Retirement savings (11.5%)</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="monthly-flow-card">
+                  <h3>📅 This Month's Cash Flow</h3>
+                  <div className="flow-grid">
+                    <div className="flow-item income">
+                      <span>💵 Take-Home Pay</span>
+                      <span>+{fmtFullMoney(monthlyNet)}</span>
+                    </div>
+                    {additionalIncome.map(i => (
+                      <div key={i.id} className="flow-item income">
+                        <span>➕ {i.label}</span>
+                        <span>+{fmtFullMoney(i.amount)}</span>
+                      </div>
+                    ))}
+                    <div className="flow-item expense">
+                      <span>🧾 Total Expenses</span>
+                      <span>-{fmtFullMoney(totalExpenses)}</span>
+                    </div>
+                    {accommodationCost > 0 && (
+                      <div className="flow-item expense">
+                        <span>🏠 {accommodation === "renting" ? "Rent" : "Mortgage"}</span>
+                        <span>-{fmtFullMoney(accommodationCost)}</span>
+                      </div>
+                    )}
+                    {totalLoanPayments > 0 && (
+                      <div className="flow-item expense">
+                        <span>🏦 Loan Repayments</span>
+                        <span>-{fmtFullMoney(totalLoanPayments)}</span>
+                      </div>
+                    )}
+                    <div className={`flow-item surplus ${monthlySurplus >= 0 ? "positive" : "negative"}`}>
+                      <span>📈 Monthly {monthlySurplus >= 0 ? "Surplus" : "Deficit"}</span>
+                      <span>{monthlySurplus >= 0 ? "+" : ""}{fmtFullMoney(monthlySurplus)}</span>
+                    </div>
+                    <div className="flow-item super">
+                      <span>🦘 Super Added</span>
+                      <span>+{fmtFullMoney(monthlySuper)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {mortgage && (
+                  <div className="mortgage-status-card">
+                    <h3>🏠 Mortgage Status</h3>
+                    <div className="mortgage-stats">
+                      <div><span>Outstanding</span><span>{fmtFullMoney(mortgage.principal)}</span></div>
+                      <div><span>Monthly Payment</span><span>{fmtFullMoney(calcMortgagePayment(mortgage.principal, mortgage.currentRate, mortgage.termYears, mortgage.type))}</span></div>
+                      <div><span>Interest Rate</span><span>{mortgage.currentRate.toFixed(2)}% {mortgage.rateType === "variable" ? "🔄" : "🔒"}</span></div>
+                      <div><span>Property Value</span><span>{fmtFullMoney(mortgage.propertyValue)}</span></div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="cash-rate-banner">
+                  <span>🏛️ RBA Cash Rate: <strong>{cashRate.toFixed(2)}%</strong></span>
+                  <span>📅 {currentMonthName} {currentYear}</span>
+                </div>
+              </div>
+            )}
+
+            {activeTab === "income" && (
+              <div className="panel income-panel">
+                <h2>💵 Income</h2>
+                <div className="income-card main-salary">
+                  <div className="inc-header">
+                    <span className="inc-icon">💼</span>
+                    <div>
+                      <h3>Primary Salary</h3>
+                      <p className="inc-label">Your main employment income</p>
+                    </div>
+                    <button className="edit-btn" onClick={() => { setNewSalary(annualSalary); setShowSalaryChange(true); }}>
+                      ✏️ Change
+                    </button>
+                  </div>
+                  <div className="inc-breakdown">
+                    <div className="inc-row"><span>Annual Gross</span><span className="green">{fmtFullMoney(annualSalary)}</span></div>
+                    <div className="inc-row"><span>Income Tax</span><span className="red">-{fmtFullMoney(calcAnnualTax(annualSalary))}</span></div>
+                    <div className="inc-row"><span>Annual Net (Take-Home)</span><span className="green">{fmtFullMoney(annualSalary - calcAnnualTax(annualSalary))}</span></div>
+                    <div className="inc-row strong"><span>Monthly Take-Home</span><span>{fmtFullMoney(monthlyNet)}</span></div>
+                    <div className="inc-row gold"><span>Super (11.5% employer)</span><span>+{fmtFullMoney(monthlySuper)}/mo</span></div>
+                  </div>
+                </div>
+
+                {showSalaryChange && (
+                  <div className="modal-overlay">
+                    <div className="modal">
+                      <h3>💼 Update Salary</h3>
+                      <div className="field-group">
+                        <label>New Annual Salary</label>
+                        <div className="salary-input-row">
+                          <span className="dollar-sign">$</span>
+                          <input type="number" value={newSalary}
+                            onChange={e => setNewSalary(Number(e.target.value))}
+                            className="setup-input salary-input" />
+                        </div>
+                      </div>
+                      <div className="modal-actions">
+                        <button className="btn-secondary" onClick={() => setShowSalaryChange(false)}>Cancel</button>
+                        <button className="btn-primary" onClick={() => { setAnnualSalary(newSalary); setShowSalaryChange(false); }}>
+                          Update Salary
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="section-card">
+                  <h3>➕ Additional Income Sources</h3>
+                  <div className="add-income-form">
+                    <input placeholder="Label (e.g. Side Hustle)" value={newIncomeLabel}
+                      onChange={e => setNewIncomeLabel(e.target.value)} className="field-input" />
+                    <input type="number" placeholder="Monthly $" value={newIncomeAmount}
+                      onChange={e => setNewIncomeAmount(e.target.value)} className="field-input" />
+                    <button className="btn-primary" onClick={() => {
+                      if (!newIncomeLabel || !newIncomeAmount) return;
+                      setAdditionalIncome(prev => [...prev, { id: Date.now(), label: newIncomeLabel, amount: Number(newIncomeAmount) }]);
+                      setNewIncomeLabel(""); setNewIncomeAmount("");
+                    }}>Add</button>
+                  </div>
+                  <div className="item-list">
+                    {additionalIncome.map(i => (
+                      <div key={i.id} className="item-row">
+                        <span className="item-label">{i.label}</span>
+                        <span className="item-amount green">+{fmtFullMoney(i.amount)}/mo</span>
+                        <button className="remove-btn" onClick={() => setAdditionalIncome(prev => prev.filter(x => x.id !== i.id))}>✕</button>
+                      </div>
+                    ))}
+                    {additionalIncome.length === 0 && <p className="empty-msg">No additional income sources. Add one above!</p>}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === "expenses" && (
+              <div className="panel expenses-panel">
+                <h2>💸 Monthly Expenses</h2>
+                <div className="section-card">
+                  <div className="add-income-form">
+                    <input placeholder="Expense name" value={newExpenseLabel}
+                      onChange={e => setNewExpenseLabel(e.target.value)} className="field-input" />
+                    <input type="number" placeholder="Monthly $" value={newExpenseAmount}
+                      onChange={e => setNewExpenseAmount(e.target.value)} className="field-input" />
+                    <button className="btn-primary" onClick={() => {
+                      if (!newExpenseLabel || !newExpenseAmount) return;
+                      setExpenses(prev => [...prev, { id: Date.now(), label: newExpenseLabel, amount: Number(newExpenseAmount), category: "other" }]);
+                      setNewExpenseLabel(""); setNewExpenseAmount("");
+                    }}>Add Expense</button>
+                  </div>
+                  <div className="item-list">
+                    {expenses.map(e => (
+                      <div key={e.id} className="item-row">
+                        <span className="item-label">{e.label}</span>
+                        <input type="number" value={e.amount}
+                          onChange={v => setExpenses(prev => prev.map(x => x.id === e.id ? { ...x, amount: Number(v.target.value) } : x))}
+                          className="inline-amount-input" />
+                        <span className="item-amount red">-{fmtFullMoney(e.amount)}/mo</span>
+                        <button className="remove-btn" onClick={() => setExpenses(prev => prev.filter(x => x.id !== e.id))}>✕</button>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="total-row">
+                    <span>Total Monthly Expenses</span>
+                    <span className="red">-{fmtFullMoney(totalExpenses)}/mo</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === "accommodation" && (
+              <div className="panel accommodation-panel">
+                <h2>🏠 Accommodation</h2>
+                <div className="accom-options">
+                  {[
+                    { id: "parents", label: "Living with Parents", icon: "👪", desc: "No accommodation cost — save as much as possible!" },
+                    { id: "renting", label: "Renting", icon: "🏘️", desc: "Pay rent each month, building no equity." },
+                    { id: "mortgage", label: "Own Home (Mortgage)", icon: "🏡", desc: "Build equity in your own property." },
+                  ].map(opt => (
+                    <div key={opt.id}
+                      className={`accom-card ${accommodation === opt.id ? "selected" : ""}`}
+                      onClick={() => { if (opt.id !== "mortgage" || mortgage) setAccommodation(opt.id); }}>
+                      <span className="accom-icon">{opt.icon}</span>
+                      <div>
+                        <h3>{opt.label}</h3>
+                        <p>{opt.desc}</p>
+                        {opt.id === "mortgage" && !mortgage && (
+                          <button className="btn-primary small" onClick={e => { e.stopPropagation(); setShowMortgageSetup(true); }}>
+                            Setup Mortgage
+                          </button>
+                        )}
+                      </div>
+                      {accommodation === opt.id && <span className="selected-badge">✓ Active</span>}
+                    </div>
+                  ))}
+                </div>
+
+                {accommodation === "renting" && (
+                  <div className="section-card">
+                    <h3>🏘️ Rent Settings</h3>
+                    <div className="field-group">
+                      <label>Monthly Rent</label>
+                      <div className="salary-input-row">
+                        <span className="dollar-sign">$</span>
+                        <input type="number" value={rentAmount}
+                          onChange={e => setRentAmount(Number(e.target.value))}
+                          className="setup-input salary-input" />
+                        <span style={{ padding: "0 12px", color: "#888" }}>/month</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {mortgage && (
+                  <div className="section-card mortgage-detail-card">
+                    <h3>🏡 Mortgage Details</h3>
+                    <div className="mortgage-grid">
+                      <div className="mg-item"><span>Property Value</span><strong>{fmtFullMoney(mortgage.propertyValue)}</strong></div>
+                      <div className="mg-item"><span>Outstanding Principal</span><strong>{fmtFullMoney(mortgage.principal)}</strong></div>
+                      <div className="mg-item"><span>Interest Rate</span><strong>{mortgage.currentRate.toFixed(2)}%</strong></div>
+                      <div className="mg-item"><span>Rate Type</span><strong>{mortgage.rateType === "variable" ? "🔄 Variable" : "🔒 Fixed"}</strong></div>
+                    </div>
+                  </div>
+                )}
+
+                {showMortgageSetup && (
+                  <div className="modal-overlay">
+                    <div className="modal wide">
+                      <h3>🏡 Setup Your Mortgage</h3>
+                      <div className="mortgage-form">
+                        {[
+                          { label: "Property Value", key: "propertyValue", type: "number" },
+                          { label: "Deposit Amount", key: "deposit", type: "number" },
+                          { label: "Interest Rate (%)", key: "interestRate", type: "number" },
+                          { label: "Loan Term (Years)", key: "termYears", type: "number" },
+                        ].map(f => (
+                          <div key={f.key} className="field-group">
+                            <label>{f.label}</label>
+                            <input type={f.type} value={mortgageForm[f.key]}
+                              onChange={e => setMortgageForm(prev => ({ ...prev, [f.key]: Number(e.target.value) }))}
+                              className="setup-input" />
+                          </div>
+                        ))}
+                      </div>
+                      <div className="modal-actions">
+                        <button className="btn-secondary" onClick={() => setShowMortgageSetup(false)}>Cancel</button>
+                        <button className="btn-primary" onClick={setupMortgage}>Setup Mortgage</button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === "loans" && (
+              <div className="panel loans-panel">
+                <h2>🏦 Loans</h2>
+                <div className="loans-list">
+                  {loans.map(l => (
+                    <div key={l.id} className="loan-card">
+                      <div className="loan-header">
+                        <h3>{l.label}</h3>
+                        <span className="loan-rate">{l.rate}% p.a.</span>
+                      </div>
+                      <div className="loan-stats">
+                        <div><span>Remaining</span><strong>{fmtFullMoney(l.remaining)}</strong></div>
+                        <div><span>Monthly Payment</span><strong className="red">-{fmtFullMoney(l.monthlyPayment)}</strong></div>
+                        <div><span>Original</span><strong>{fmtFullMoney(l.amount)}</strong></div>
+                      </div>
+                    </div>
+                  ))}
+                  {loans.length === 0 && <p className="empty-msg">No active loans.</p>}
+                </div>
+                <button className="btn-primary" onClick={() => setShowLoanForm(true)}>
+                  + Take Out a Loan
+                </button>
+                {showLoanForm && (
+                  <div className="modal-overlay">
+                    <div className="modal">
+                      <h3>🏦 New Loan</h3>
+                      {[
+                        { label: "Loan Name", key: "label", type: "text", placeholder: "e.g. Car Loan" },
+                        { label: "Amount ($)", key: "amount", type: "number", placeholder: "20000" },
+                        { label: "Interest Rate (% p.a.)", key: "rate", type: "number", placeholder: "8.5" },
+                        { label: "Loan Term (Years)", key: "termYears", type: "number", placeholder: "5" },
+                      ].map(f => (
+                        <div key={f.key} className="field-group">
+                          <label>{f.label}</label>
+                          <input type={f.type} value={loanForm[f.key]} placeholder={f.placeholder}
+                            onChange={e => setLoanForm(prev => ({ ...prev, [f.key]: f.type === "text" ? e.target.value : Number(e.target.value) }))}
+                            className="setup-input" />
+                        </div>
+                      ))}
+                      <div className="modal-actions">
+                        <button className="btn-secondary" onClick={() => setShowLoanForm(false)}>Cancel</button>
+                        <button className="btn-primary" onClick={addLoan}>Take Loan</button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === "stocks" && (
+              <div className="panel stocks-panel">
+                <h2>📈 ASX Stock Market</h2>
+                <div className="portfolio-summary">
+                  <div className="ps-item">
+                    <span>📊 Portfolio Value</span>
+                    <strong>{fmtFullMoney(portfolioValue)}</strong>
+                  </div>
+                  <div className="ps-item">
+                    <span>💰 Investment Account Cash</span>
+                    <strong>{fmtFullMoney(investmentAccount)}</strong>
+                  </div>
+                </div>
+                <div className="stocks-grid">
+                  {stocks.map(s => {
+                    const priceDiff = s.currentPrice - s.price;
+                    const pricePct = (priceDiff / s.price * 100);
+                    const ownedValue = s.owned * s.currentPrice;
+                    const qty = stockBuyQty[s.code] || 1;
+                    return (
+                      <div key={s.code} className="stock-card">
+                        <div className="stock-header">
+                          <div>
+                            <span className="stock-code">{s.code}</span>
+                            <span className="stock-name">{s.name}</span>
+                            <span className="stock-sector">{s.sector}</span>
+                          </div>
+                          <div className="stock-price-box">
+                            <span className="stock-price">${s.currentPrice.toFixed(2)}</span>
+                            <span className={`stock-change ${priceDiff >= 0 ? "up" : "down"}`}>
+                              {priceDiff >= 0 ? "▲" : "▼"} {Math.abs(pricePct).toFixed(2)}%
+                            </span>
+                          </div>
+                        </div>
+                        {s.owned > 0 && (
+                          <div className="stock-owned">
+                            <span>📦 {s.owned} shares = {fmtFullMoney(ownedValue)}</span>
+                          </div>
+                        )}
+                        <div className="stock-actions">
+                          <input type="number" min="1" value={qty}
+                            onChange={e => setStockBuyQty(prev => ({ ...prev, [s.code]: Number(e.target.value) }))}
+                            className="qty-input" />
+                          <span className="cost-preview">{fmtFullMoney(s.currentPrice * qty)}</span>
+                          <button className="btn-buy" onClick={() => buyStock(s.code, qty)}>Buy</button>
+                          {s.owned > 0 && <button className="btn-sell" onClick={() => sellStock(s.code, Math.min(qty, s.owned))}>Sell</button>}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {activeTab === "news" && (
+              <div className="panel news-panel">
+                <h2>📰 Financial News</h2>
+                <div className="news-list">
+                  {news.map(n => (
+                    <div key={n.id} className={`news-card ${n.type}`}>
+                      <div className="news-top">
+                        <span className={`news-tag ${n.type}`}>
+                          {n.type === "rate_cut" ? "📉 RBA" : n.type === "rate_hike" ? "📈 RBA" : n.type === "stock_tip" ? "📊 Stocks" : n.type === "stock_warning" ? "⚠️ Stocks" : n.type === "mortgage_deal" ? "🏠 Mortgage" : "📢 General"}
+                        </span>
+                        <span className="news-month">{MONTHS[n.month % 12]} {2025 + Math.floor(n.month / 12)}</span>
+                      </div>
+                      <h3 className="news-headline">{n.headline}</h3>
+                      <p className="news-detail">{n.detail}</p>
+                    </div>
+                  ))}
+                  {news.length === 0 && <p className="empty-msg">No news yet.</p>}
+                </div>
+              </div>
+            )}
+          </main>
+
+          {showMonthEnd && monthEndData && (
+            <div className="modal-overlay">
+              <div className="modal wide month-end-modal">
+                <h3>📅 Month Complete — {currentMonthName} {currentYear}</h3>
+                {monthEndData.news && (
+                  <div className={`news-alert ${monthEndData.news.type}`}>
+                    <strong>📰 Breaking: {monthEndData.news.headline}</strong>
+                    <p>{monthEndData.news.detail}</p>
+                  </div>
+                )}
+                <div className="month-summary">
+                  <div className="ms-row income"><span>💵 Net Pay Received</span><span>+{fmtFullMoney(monthEndData.income)}</span></div>
+                  {monthEndData.additionalIncome > 0 && (
+                    <div className="ms-row income"><span>➕ Additional Income</span><span>+{fmtFullMoney(monthEndData.additionalIncome)}</span></div>
+                  )}
+                  <div className="ms-row expense"><span>💸 Total Outgoings</span><span>-{fmtFullMoney(monthEndData.expenses)}</span></div>
+                  <div className={`ms-row ${monthEndData.surplus >= 0 ? "surplus" : "deficit"}`}>
+                    <span>{monthEndData.surplus >= 0 ? "✅ Monthly Surplus" : "⚠️ Monthly Deficit"}</span>
+                    <span>{fmtFullMoney(monthEndData.surplus)}</span>
+                  </div>
+                  <div className="ms-row super"><span>🦘 Super Added</span><span>+{fmtFullMoney(monthEndData.superAdded)}</span></div>
+                </div>
+                {monthEndData.surplus > 0 && (
+                  <div className="transfer-section">
+                    <h4>💡 Where would you like to put your surplus?</h4>
+                    <p className="transfer-hint">Current account balance: {fmtFullMoney(currentAccount)}</p>
+                    <div className="transfer-inputs">
+                      <div className="ti-group">
+                        <label>🐷 To Savings Account</label>
+                        <input type="number" placeholder="$0"
+                          value={pendingTransfer.savings}
+                          onChange={e => setPendingTransfer(prev => ({ ...prev, savings: e.target.value }))}
+                          className="setup-input" />
+                      </div>
+                      <div className="ti-group">
+                        <label>📊 To Investment Account</label>
+                        <input type="number" placeholder="$0"
+                          value={pendingTransfer.investment}
+                          onChange={e => setPendingTransfer(prev => ({ ...prev, investment: e.target.value }))}
+                          className="setup-input" />
+                      </div>
+                    </div>
+                  </div>
+                )}
+                <div className="modal-actions">
+                  <button className="btn-primary full-width" onClick={doTransfer}>
+                    ✅ Confirm & Continue
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {showSaveMenu && (
+            <div className="modal-overlay">
+              <div className="modal wide save-modal">
+                <h3>💾 Save & Load</h3>
+                
+                <div className="save-section">
+                  <h4>💾 Save Current Game</h4>
+                  <div className="save-form">
+                    <input 
+                      type="text" 
+                      placeholder="Enter save name..." 
+                      id="saveNameInput"
+                      className="setup-input" 
+                    />
+                    <button 
+                      className="btn-primary" 
+                      onClick={() => {
+                        const name = document.getElementById("saveNameInput").value;
+                        if (!name) { alert("Enter a save name!"); return; }
+                        saveGame(name);
+                      }}
+                    >
+                      💾 Save Game
+                    </button>
+                  </div>
+                </div>
+
+                <div className="load-section">
+                  <h4>📂 Load Saved Game</h4>
+                  <div className="saves-list">
+                    {savedGames.length === 0 && (
+                      <p className="empty-msg">No saved games yet</p>
+                    )}
+                    {savedGames.map(save => (
+                      <div key={save.key} className="save-item">
+                        <div className="save-info">
+                          <strong>{save.saveName}</strong>
+                          <span className="save-details">
+                            {save.profile.name} • Age {save.profile.startAge + Math.floor(save.month / 12)}
+                          </span>
+                          <span className="save-date">{new Date(save.savedAt).toLocaleString()}</span>
+                        </div>
+                        <div className="save-actions">
+                          <button className="btn-primary small" onClick={() => loadGame(save.key)}>
+                            Load
+                          </button>
+                          <button className="btn-delete small" onClick={() => deleteGame(save.key)}>
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="modal-actions">
+                  <button className="btn-secondary full-width" onClick={() => setShowSaveMenu(false)}>
+                    Close
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.render(<LifeFinanceApp />, document.getElementById("root"));
+  </script>
+
+  <style>
+    :root {
+      --bg: #0a0e1a;
+      --surface: #111827;
+      --surface2: #1c2538;
+      --surface3: #232d42;
+      --border: #2a3652;
+      --text: #e8eaf6;
+      --text2: #8892a4;
+      --green: #22c55e;
+      --red: #ef4444;
+      --blue: #3b82f6;
+      --purple: #a855f7;
+      --gold: #f59e0b;
+      --cyan: #06b6d4;
+      --accent: #6366f1;
+    }
+
+    /* SETUP SCREEN */
+    .setup-screen {
+      min-height: 100vh; background: linear-gradient(135deg, #0a0e1a 0%, #111827 50%, #1a1040 100%);
+      display: flex; align-items: center; justify-content: center; padding: 24px;
+    }
+    .setup-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 24px;
+      padding: 40px; width: 100%; max-width: 560px;
+      box-shadow: 0 0 80px rgba(99,102,241,0.15);
+    }
+    .setup-logo { text-align: center; margin-bottom: 32px; }
+    .logo-icon { font-size: 48px; }
+    .setup-logo h1 { font-size: 36px; font-weight: 800; color: #fff;
+      background: linear-gradient(135deg, #6366f1, #a855f7); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+    .setup-logo p { color: var(--text2); margin-top: 4px; }
+    .setup-fields { display: flex; flex-direction: column; gap: 24px; }
+    .field-group { display: flex; flex-direction: column; gap: 8px; }
+    .field-group label { font-weight: 600; color: var(--text2); font-size: 13px; text-transform: uppercase; }
+    .setup-input { background: var(--surface2); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px 16px; color: var(--text); font-size: 16px; font-family: 'Sora', sans-serif; width: 100%; }
+    .setup-input:focus { outline: none; border-color: var(--accent); }
+    .age-slider-wrap { display: flex; align-items: center; gap: 16px; }
+    .age-slider { flex: 1; accent-color: var(--accent); }
+    .age-display { font-size: 20px; font-weight: 700; color: var(--accent); min-width: 100px; }
+    .salary-input-row { display: flex; align-items: center; gap: 8px; }
+    .dollar-sign { font-size: 20px; font-weight: 700; color: var(--green); }
+    .salary-input { flex: 1; }
+    .period-select { background: var(--surface2); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px 16px; color: var(--text); font-family: 'Sora', sans-serif; font-size: 14px; }
+    .salary-preview { font-size: 13px; color: var(--text2); padding: 8px 12px; background: var(--surface2); border-radius: 8px; }
+    .tax-preview-box { background: var(--surface2); border: 1px solid var(--border); border-radius: 16px; padding: 20px; }
+    .tax-preview-box h3 { font-size: 14px; font-weight: 600; color: var(--text2); margin-bottom: 12px; }
+    .tax-rows { display: flex; flex-direction: column; gap: 8px; }
+    .tax-row { display: flex; justify-content: space-between; font-size: 14px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+    .tax-row.red span:last-child { color: var(--red); }
+    .tax-row.green span:last-child { color: var(--green); }
+    .tax-row.blue span:last-child { color: var(--blue); }
+    .tax-row.gold span:last-child { color: var(--gold); }
+    .start-btn { width: 100%; margin-top: 24px; background: linear-gradient(135deg, #6366f1, #a855f7);
+      border: none; border-radius: 14px; padding: 16px; color: #fff; font-size: 16px; font-weight: 700;
+      cursor: pointer; font-family: 'Sora', sans-serif; transition: opacity 0.2s; }
+    .start-btn:hover { opacity: 0.9; }
+    .start-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .load-btn { width: 100%; margin-top: 12px; background: var(--surface2); border: 1px solid var(--border);
+      border-radius: 14px; padding: 14px; color: var(--cyan); font-size: 15px; font-weight: 600;
+      cursor: pointer; font-family: 'Sora', sans-serif; transition: all 0.2s; }
+    .load-btn:hover { border-color: var(--cyan); background: rgba(6,182,212,0.1); }
+
+    /* MAIN APP */
+    .app { min-height: 100vh; background: var(--bg); display: flex; flex-direction: column; }
+
+    /* TOPBAR */
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border);
+      padding: 12px 20px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+      position: sticky; top: 0; z-index: 100; }
+    .topbar-left { display: flex; align-items: center; gap: 12px; }
+    .logo-small { font-weight: 800; font-size: 18px; color: var(--accent); }
+    .time-display { display: flex; gap: 8px; }
+    .month-chip { background: var(--surface2); border: 1px solid var(--border); border-radius: 20px;
+      padding: 4px 12px; font-size: 13px; font-weight: 600; color: var(--cyan); font-family: 'Space Mono', monospace; }
+    .age-chip { background: var(--surface2); border: 1px solid var(--border); border-radius: 20px;
+      padding: 4px 12px; font-size: 13px; font-weight: 600; color: var(--gold); }
+    .topbar-accounts { display: flex; gap: 8px; flex: 1; justify-content: center; flex-wrap: wrap; }
+    .mini-account { background: var(--surface2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 6px 12px; display: flex; flex-direction: column; min-width: 90px; }
+    .mini-account.green { border-color: rgba(34,197,94,0.3); }
+    .mini-account.blue { border-color: rgba(59,130,246,0.3); }
+    .mini-account.purple { border-color: rgba(168,85,247,0.3); }
+    .mini-account.gold { border-color: rgba(245,158,11,0.3); }
+    .ma-label { font-size: 10px; font-weight: 600; text-transform: uppercase; color: var(--text2); }
+    .ma-val { font-size: 14px; font-weight: 700; font-family: 'Space Mono', monospace; }
+    .mini-account.green .ma-val { color: var(--green); }
+    .mini-account.blue .ma-val { color: var(--blue); }
+    .mini-account.purple .ma-val { color: var(--purple); }
+    .mini-account.gold .ma-val { color: var(--gold); }
+    .advance-btn { background: linear-gradient(135deg, #22c55e, #16a34a); border: none;
+      border-radius: 12px; padding: 10px 20px; color: #fff; font-weight: 700; font-size: 14px;
+      cursor: pointer; font-family: 'Sora', sans-serif; white-space: nowrap; transition: opacity 0.2s; }
+    .advance-btn:hover { opacity: 0.85; }
+    .save-btn { background: linear-gradient(135deg, #6366f1, #8b5cf6); border: none;
+      border-radius: 12px; padding: 10px 20px; color: #fff; font-weight: 700; font-size: 14px;
+      cursor: pointer; font-family: 'Sora', sans-serif; white-space: nowrap; transition: opacity 0.2s; }
+    .save-btn:hover { opacity: 0.85; }
+
+    /* NAV TABS */
+    .nav-tabs { background: var(--surface); border-bottom: 1px solid var(--border);
+      display: flex; gap: 4px; padding: 8px 16px; overflow-x: auto; }
+    .tab-btn { background: none; border: none; border-radius: 10px; padding: 8px 16px;
+      color: var(--text2); font-size: 13px; font-weight: 600; cursor: pointer;
+      font-family: 'Sora', sans-serif; transition: all 0.2s; white-space: nowrap; }
+    .tab-btn:hover { background: var(--surface2); color: var(--text); }
+    .tab-btn.active { background: var(--accent); color: #fff; }
+
+    /* MAIN CONTENT */
+    .main-content { flex: 1; padding: 20px; max-width: 1200px; margin: 0 auto; width: 100%; }
+
+    /* DASHBOARD */
+    .dashboard { display: flex; flex-direction: column; gap: 20px; }
+    .dashboard-hero { background: linear-gradient(135deg, #1c2538, #232d42); border: 1px solid var(--border);
+      border-radius: 20px; padding: 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .dashboard-hero h2 { font-size: 18px; font-weight: 700; }
+    .net-worth-display { text-align: right; }
+    .nw-label { font-size: 12px; color: var(--text2); display: block; }
+    .nw-value { font-size: 28px; font-weight: 800; color: var(--green); font-family: 'Space Mono', monospace; }
+    .accounts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .account-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      padding: 20px; display: flex; align-items: center; gap: 16px; transition: transform 0.2s; }
+    .account-card:hover { transform: translateY(-2px); }
+    .account-card.green { border-color: rgba(34,197,94,0.4); }
+    .account-card.blue { border-color: rgba(59,130,246,0.4); }
+    .account-card.purple { border-color: rgba(168,85,247,0.4); }
+    .account-card.gold { border-color: rgba(245,158,11,0.4); }
+    .ac-icon { font-size: 32px; }
+    .ac-info { display: flex; flex-direction: column; gap: 2px; }
+    .ac-name { font-size: 12px; font-weight: 600; color: var(--text2); text-transform: uppercase; }
+    .ac-amount { font-size: 20px; font-weight: 800; font-family: 'Space Mono', monospace; }
+    .account-card.green .ac-amount { color: var(--green); }
+    .account-card.blue .ac-amount { color: var(--blue); }
+    .account-card.purple .ac-amount { color: var(--purple); }
+    .account-card.gold .ac-amount { color: var(--gold); }
+    .ac-sub { font-size: 11px; color: var(--text2); }
+
+    .monthly-flow-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px; }
+    .monthly-flow-card h3 { font-size: 16px; font-weight: 700; margin-bottom: 16px; }
+    .flow-grid { display: flex; flex-direction: column; gap: 8px; }
+    .flow-item { display: flex; justify-content: space-between; padding: 10px 14px; border-radius: 10px; font-size: 14px; font-weight: 500; }
+    .flow-item.income { background: rgba(34,197,94,0.08); border: 1px solid rgba(34,197,94,0.2); }
+    .flow-item.income span:last-child { color: var(--green); font-weight: 700; }
+    .flow-item.expense { background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.2); }
+    .flow-item.expense span:last-child { color: var(--red); font-weight: 700; }
+    .flow-item.surplus.positive { background: rgba(34,197,94,0.12); border: 2px solid rgba(34,197,94,0.4); }
+    .flow-item.surplus.positive span:last-child { color: var(--green); font-weight: 800; font-size: 16px; }
+    .flow-item.surplus.negative { background: rgba(239,68,68,0.12); border: 2px solid rgba(239,68,68,0.4); }
+    .flow-item.surplus.negative span:last-child { color: var(--red); font-weight: 800; font-size: 16px; }
+    .flow-item.super { background: rgba(245,158,11,0.08); border: 1px solid rgba(245,158,11,0.2); }
+    .flow-item.super span:last-child { color: var(--gold); font-weight: 700; }
+
+    .mortgage-status-card { background: var(--surface); border: 1px solid rgba(59,130,246,0.3); border-radius: 16px; padding: 20px; }
+    .mortgage-status-card h3 { font-size: 16px; font-weight: 700; margin-bottom: 16px; }
+    .mortgage-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+    .mortgage-stats div { display: flex; flex-direction: column; gap: 4px; }
+    .mortgage-stats span { font-size: 11px; color: var(--text2); text-transform: uppercase; font-weight: 600; }
+    .mortgage-stats strong { font-size: 16px; font-family: 'Space Mono', monospace; }
+
+    .cash-rate-banner { background: var(--surface2); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
+    .cash-rate-banner strong { color: var(--cyan); }
+
+    /* PANELS */
+    .panel { display: flex; flex-direction: column; gap: 20px; }
+    .panel h2 { font-size: 22px; font-weight: 800; }
+
+    .income-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px; }
+    .inc-header { display: flex; align-items: center; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
+    .inc-icon { font-size: 32px; }
+    .inc-header h3 { font-size: 18px; font-weight: 700; }
+    .inc-label { font-size: 13px; color: var(--text2); }
+    .edit-btn { background: var(--surface2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 8px 16px; color: var(--text); cursor: pointer; font-family: 'Sora', sans-serif;
+      font-size: 13px; font-weight: 600; margin-left: auto; }
+    .inc-breakdown { display: flex; flex-direction: column; gap: 8px; }
+    .inc-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+    .inc-row.strong { font-weight: 700; font-size: 16px; }
+    .green { color: var(--green); }
+    .red { color: var(--red); }
+    .gold { color: var(--gold); }
+
+    .section-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px; }
+    .section-card h3 { font-size: 16px; font-weight: 700; margin-bottom: 16px; }
+    .add-income-form { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    .field-input { background: var(--surface2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 14px; color: var(--text); font-size: 14px; font-family: 'Sora', sans-serif; flex: 1; min-width: 120px; }
+    .btn-primary { background: linear-gradient(135deg, #6366f1, #a855f7); border: none;
+      border-radius: 10px; padding: 10px 20px; color: #fff; font-weight: 700; font-size: 14px;
+      cursor: pointer; font-family: 'Sora', sans-serif; transition: opacity 0.2s; white-space: nowrap; }
+    .btn-primary:hover { opacity: 0.85; }
+    .btn-primary.small { font-size: 12px; padding: 6px 12px; }
+    .btn-primary.full-width { width: 100%; padding: 14px; font-size: 16px; }
+    .btn-secondary { background: var(--surface2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 20px; color: var(--text); font-weight: 600; font-size: 14px;
+      cursor: pointer; font-family: 'Sora', sans-serif; }
+    .item-list { display: flex; flex-direction: column; gap: 8px; }
+    .item-row { display: flex; align-items: center; gap: 12px; background: var(--surface2); border-radius: 10px; padding: 12px 16px; }
+    .item-label { flex: 1; font-weight: 500; }
+    .item-amount { font-family: 'Space Mono', monospace; font-size: 14px; font-weight: 700; }
+    .remove-btn { background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.3); border-radius: 6px;
+      color: var(--red); cursor: pointer; padding: 4px 8px; font-size: 12px; }
+    .total-row { display: flex; justify-content: space-between; font-weight: 700; font-size: 16px; padding: 12px 0 0; border-top: 1px solid var(--border); margin-top: 12px; }
+    .empty-msg { color: var(--text2); font-size: 14px; padding: 12px; }
+    .inline-amount-input { width: 100px; background: var(--surface3); border: 1px solid var(--border);
+      border-radius: 8px; padding: 6px 10px; color: var(--text); font-size: 14px; font-family: 'Sora', sans-serif; }
+
+    /* ACCOMMODATION */
+    .accom-options { display: flex; flex-direction: column; gap: 12px; }
+    .accom-card { background: var(--surface); border: 2px solid var(--border); border-radius: 16px;
+      padding: 20px; display: flex; align-items: center; gap: 16px; cursor: pointer; transition: all 0.2s; position: relative; }
+    .accom-card:hover { border-color: var(--accent); }
+    .accom-card.selected { border-color: var(--green); background: rgba(34,197,94,0.06); }
+    .accom-icon { font-size: 36px; }
+    .accom-card h3 { font-size: 16px; font-weight: 700; }
+    .accom-card p { font-size: 13px; color: var(--text2); margin-top: 4px; }
+    .selected-badge { position: absolute; top: 12px; right: 12px; background: var(--green);
+      color: #fff; border-radius: 20px; padding: 4px 10px; font-size: 12px; font-weight: 700; }
+
+    .mortgage-detail-card { background: var(--surface); border: 1px solid rgba(59,130,246,0.3); border-radius: 16px; padding: 20px; }
+    .mortgage-detail-card h3 { font-size: 16px; font-weight: 700; margin-bottom: 16px; }
+    .mortgage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+    .mg-item { display: flex; flex-direction: column; gap: 4px; background: var(--surface2); border-radius: 10px; padding: 12px; }
+    .mg-item span { font-size: 11px; color: var(--text2); text-transform: uppercase; font-weight: 600; }
+    .mg-item strong { font-size: 15px; font-family: 'Space Mono', monospace; }
+
+    .mortgage-form { display: flex; flex-direction: column; gap: 12px; }
+
+    /* LOANS */
+    .loans-list { display: flex; flex-direction: column; gap: 12px; }
+    .loan-card { background: var(--surface); border: 1px solid rgba(239,68,68,0.3); border-radius: 16px; padding: 20px; }
+    .loan-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    .loan-header h3 { font-size: 16px; font-weight: 700; }
+    .loan-rate { background: rgba(239,68,68,0.15); color: var(--red); border-radius: 8px; padding: 4px 10px; font-size: 13px; font-weight: 700; }
+    .loan-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+    .loan-stats div { display: flex; flex-direction: column; gap: 3px; }
+    .loan-stats span { font-size: 11px; color: var(--text2); }
+    .loan-stats strong { font-size: 15px; }
+
+    /* STOCKS */
+    .portfolio-summary { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 4px; }
+    .ps-item { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 16px 20px; display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 150px; }
+    .ps-item span { font-size: 13px; color: var(--text2); }
+    .ps-item strong { font-size: 20px; font-family: 'Space Mono', monospace; color: var(--cyan); }
+    .stocks-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+    .stock-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
+    .stock-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
+    .stock-code { font-size: 18px; font-weight: 800; color: var(--cyan); font-family: 'Space Mono', monospace; display: block; }
+    .stock-name { font-size: 13px; color: var(--text); display: block; }
+    .stock-sector { font-size: 11px; color: var(--text2); background: var(--surface2); border-radius: 6px; padding: 2px 8px; display: inline-block; margin-top: 4px; }
+    .stock-price-box { text-align: right; }
+    .stock-price { font-size: 18px; font-weight: 800; font-family: 'Space Mono', monospace; display: block; }
+    .stock-change { font-size: 13px; font-weight: 700; }
+    .stock-change.up { color: var(--green); }
+    .stock-change.down { color: var(--red); }
+    .stock-owned { background: rgba(99,102,241,0.1); border-radius: 8px; padding: 6px 10px; font-size: 12px; color: var(--accent); margin-bottom: 10px; }
+    .stock-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .qty-input { width: 70px; background: var(--surface2); border: 1px solid var(--border);
+      border-radius: 8px; padding: 6px 10px; color: var(--text); font-size: 14px; font-family: 'Space Mono', monospace; }
+    .cost-preview { font-size: 12px; color: var(--text2); flex: 1; }
+    .btn-buy { background: rgba(34,197,94,0.2); border: 1px solid rgba(34,197,94,0.5); color: var(--green);
+      border-radius: 8px; padding: 6px 14px; font-weight: 700; cursor: pointer; font-size: 13px; font-family: 'Sora', sans-serif; }
+    .btn-sell { background: rgba(239,68,68,0.2); border: 1px solid rgba(239,68,68,0.5); color: var(--red);
+      border-radius: 8px; padding: 6px 14px; font-weight: 700; cursor: pointer; font-size: 13px; font-family: 'Sora', sans-serif; }
+
+    /* NEWS */
+    .news-list { display: flex; flex-direction: column; gap: 12px; }
+    .news-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+    .news-card.rate_cut { border-color: rgba(34,197,94,0.4); }
+    .news-card.rate_hike { border-color: rgba(239,68,68,0.4); }
+    .news-card.stock_tip { border-color: rgba(59,130,246,0.4); }
+    .news-card.stock_warning { border-color: rgba(245,158,11,0.4); }
+    .news-card.mortgage_deal { border-color: rgba(168,85,247,0.4); }
+    .news-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .news-tag { font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 20px; background: var(--surface2); }
+    .news-month { font-size: 12px; color: var(--text2); font-family: 'Space Mono', monospace; }
+    .news-headline { font-size: 16px; font-weight: 700; margin-bottom: 8px; }
+    .news-detail { font-size: 14px; color: var(--text2); }
+
+    /* MODAL */
+    .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.7); backdrop-filter: blur(4px);
+      display: flex; align-items: center; justify-content: center; z-index: 200; padding: 20px; }
+    .modal { background: var(--surface); border: 1px solid var(--border); border-radius: 20px;
+      padding: 28px; width: 100%; max-width: 480px; max-height: 90vh; overflow-y: auto; }
+    .modal.wide { max-width: 600px; }
+    .modal h3 { font-size: 20px; font-weight: 800; margin-bottom: 20px; }
+    .modal-actions { display: flex; gap: 10px; margin-top: 20px; }
+
+    /* MONTH END MODAL */
+    .month-end-modal .news-alert { border-radius: 12px; padding: 14px; margin-bottom: 16px; border-left: 4px solid; }
+    .month-end-modal .news-alert.rate_cut { background: rgba(34,197,94,0.1); border-color: var(--green); }
+    .month-end-modal .news-alert.rate_hike { background: rgba(239,68,68,0.1); border-color: var(--red); }
+    .month-summary { display: flex; flex-direction: column; gap: 8px; margin-bottom: 20px; }
+    .ms-row { display: flex; justify-content: space-between; padding: 10px 14px; border-radius: 10px; font-size: 14px; font-weight: 600; }
+    .ms-row.income { background: rgba(34,197,94,0.08); }
+    .ms-row.income span:last-child { color: var(--green); }
+    .ms-row.expense { background: rgba(239,68,68,0.08); }
+    .ms-row.expense span:last-child { color: var(--red); }
+    .ms-row.surplus { background: rgba(34,197,94,0.12); border: 1px solid rgba(34,197,94,0.3); }
+    .ms-row.surplus span:last-child { color: var(--green); font-size: 16px; }
+    .ms-row.super { background: rgba(245,158,11,0.08); }
+    .ms-row.super span:last-child { color: var(--gold); }
+    .transfer-section { background: var(--surface2); border-radius: 14px; padding: 16px; }
+    .transfer-section h4 { font-size: 15px; font-weight: 700; margin-bottom: 8px; }
+    .transfer-hint { font-size: 13px; color: var(--text2); margin-bottom: 12px; }
+    .transfer-inputs { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+    .ti-group { flex: 1; min-width: 150px; display: flex; flex-direction: column; gap: 6px; }
+    .ti-group label { font-size: 12px; font-weight: 600; color: var(--text2); }
+
+    /* SAVE/LOAD MODAL */
+    .save-modal h4 { font-size: 16px; font-weight: 700; margin-bottom: 12px; margin-top: 20px; }
+    .save-modal h4:first-of-type { margin-top: 0; }
+    .save-section { padding-bottom: 20px; border-bottom: 1px solid var(--border); }
+    .save-form { display: flex; gap: 10px; margin-bottom: 10px; }
+    .save-form input { flex: 1; }
+    .load-section { padding-top: 20px; }
+    .saves-list { display: flex; flex-direction: column; gap: 10px; max-height: 300px; overflow-y: auto; }
+    .save-item { background: var(--surface2); border: 1px solid var(--border); border-radius: 12px; padding: 14px;
+      display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .save-info { flex: 1; display: flex; flex-direction: column; gap: 4px; }
+    .save-info strong { font-size: 15px; }
+    .save-details { font-size: 12px; color: var(--text2); }
+    .save-date { font-size: 11px; color: var(--text2); font-family: 'Space Mono', monospace; }
+    .save-actions { display: flex; gap: 6px; }
+    .btn-delete { background: rgba(239,68,68,0.2); border: 1px solid rgba(239,68,68,0.4); color: var(--red);
+      border-radius: 8px; padding: 6px 12px; font-weight: 700; cursor: pointer; font-size: 13px; font-family: 'Sora', sans-serif; }
+    .btn-delete:hover { background: rgba(239,68,68,0.3); }
+
+    @media (max-width: 600px) {
+      .topbar { padding: 10px; gap: 8px; }
+      .topbar-accounts { display: none; }
+      .main-content { padding: 12px; }
+      .dashboard-hero { flex-direction: column; }
+      .nw-value { font-size: 22px; }
+    }
+  </style>
+</body>
+</html>
